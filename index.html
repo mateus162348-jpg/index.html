@@ -114,6 +114,46 @@ nav.bar div{background:var(--nav);backdrop-filter:blur(24px) saturate(1.8);borde
 </head>
 <body>
 <div id="app"></div>
+<script>
+/* Ponte com o servidor próprio (Neon + Vercel Blob + AI Gateway). Mantém a mesma interface usada pelo app. */
+(function(){
+ var ESTADO=null,SESSAO=null,subs={},vers={},timer=null,agendado=null;
+ async function req(url,opt){opt=opt||{};opt.credentials="same-origin";var r=await fetch(url,opt);if(!r.ok){var e=new Error("HTTP "+r.status);e.status=r.status;throw e}return r}
+ async function js(url,method,body){var o={method:method||"GET"};if(body!==undefined){o.headers={"Content-Type":"application/json"};o.body=JSON.stringify(body)}return(await req(url,o)).json()}
+ function snap(docs){return{metadata:{fromCache:false},docs:docs.map(function(d){return{id:d.id,data:function(){return d.data}}})}}
+ async function poll(){clearTimeout(timer);var cols=Object.keys(subs);if(!cols.length)return;
+  try{var r=await js("/api/db?cols="+cols.join(",")+"&vers="+cols.map(function(c){return encodeURIComponent(vers[c]||"")}).join(","));
+   Object.keys(r.cols).forEach(function(c){var x=r.cols[c];if(!x.docs)return;vers[c]=x.v;(subs[c]||[]).forEach(function(s){try{s[0](snap(x.docs))}catch(e){console.error(e)}})})}
+  catch(e){cols.forEach(function(c){if(!vers[c])(subs[c]||[]).forEach(function(s){if(s[1])s[1](e)})})}
+  timer=setTimeout(poll,document.hidden?15000:3000)}
+ function agendar(){if(agendado)return;agendado=setTimeout(function(){agendado=null;poll()},50)}
+ document.addEventListener("visibilitychange",function(){if(!document.hidden)agendar()});
+ var DB={
+  collection:function(c){return{onSnapshot:function(ok,err){(subs[c]=subs[c]||[]).push([ok,err]);vers[c]="";agendar();return function(){}}}},
+  doc:function(p){var u="/api/db?doc="+encodeURIComponent(p);return{
+   get:async function(){var r=await js(u);return{exists:r.exists,data:function(){return r.data}}},
+   set:async function(d){await req(u,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(d)});agendar()},
+   delete:async function(){await req(u,{method:"DELETE"});agendar()}}}};
+ var AS={upload:async function(blob){if(!SESSAO)throw new Error("sem sessão");
+  var mod=await import("https://esm.sh/@vercel/blob@2.9.0/client");
+  var ext=((blob.type||"").split("/")[1]||"bin").replace(/[^a-z0-9]/g,"").slice(0,8)||"bin";
+  var r=await mod.upload("m_"+SESSAO.id+"_"+Date.now()+"."+ext,blob,{access:"private",handleUploadUrl:"/api/upload",contentType:blob.type||undefined});
+  return{id:r.pathname}}};
+ async function IA(hist,opt){opt=opt||{};var r=await req("/api/ia",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:hist})});
+  var rd=r.body.getReader(),dec=new TextDecoder(),t="";
+  for(;;){var x=await rd.read();if(x.done)break;t+=dec.decode(x.value,{stream:true});if(opt.onText)opt.onText({text:t})}
+  return{text:t,truncated:false}}
+ var USER={id:async function(){return SESSAO?SESSAO.id:null},isOwner:async function(){return!!(ESTADO&&ESTADO.setup)}};
+ var DL={save:async function(o){var u=URL.createObjectURL(o.data),a=document.createElement("a");a.href=u;a.download=o.filename;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u)},5000)}};
+ var MODS={db:DB,assets:AS,sample:IA,user:USER,downloads:DL};
+ window.claude={use:function(n){return MODS[n]?Promise.resolve(MODS[n]):Promise.reject(new Error("indisponível"))}};
+ window.IABE={
+  status:async function(){ESTADO=await js("/api/auth");SESSAO=ESTADO.user;return ESTADO},
+  login:function(u,pw){return js("/api/auth","POST",{action:"login",u:u,pw:pw})},
+  setup:function(u,pw){return js("/api/auth","POST",{action:"setup",u:u,pw:pw})},
+  logout:function(){SESSAO=null;return js("/api/auth","POST",{action:"logout"}).catch(function(){})}};
+})();
+</script>
 <script type="application/json" id="state">{"v": 2, "igreja": {"nome": "IABE", "slogan": "Gerando vidas", "endereco": "Rua Exemplo, 123 – Bairro – Cidade/UF", "cultos": [{"dia": 0, "nome": "Culto de celebração", "hora": "18:30"}, {"dia": 3, "nome": "Culto de oração", "hora": "19:30"}, {"dia": 5, "nome": "Culto de jovens", "hora": "20:00"}], "pix": {"chave": "COLOQUE-AQUI-A-CHAVE-PIX", "titular": "IABE", "cidade": "SUA CIDADE"}}, "avisos": [], "users": [], "membros": []}</script>
 <script>
 var S=JSON.parse(document.getElementById("state").textContent);
@@ -149,7 +189,7 @@ async function hashPw(pw,salt){var k=await crypto.subtle.importKey("raw",new Tex
 async function novoUser(u,pw,role){var salt=hex(crypto.getRandomValues(new Uint8Array(16)));return{u:norm(u.trim()),role:role,salt:salt,hash:await hashPw(pw,salt)}}
 function getUser(u){u=norm(u.trim());return S.users.filter(function(x){return x.u===u})[0]}
 function sessGet(){try{return localStorage.getItem("iabe_sess")}catch(e){return null}}
-function sessSet(v){try{v?localStorage.setItem("iabe_sess",v):localStorage.removeItem("iabe_sess")}catch(e){}}
+function sessSet(v){if(!v&&window.IABE)IABE.logout();try{v?localStorage.setItem("iabe_sess",v):localStorage.removeItem("iabe_sess")}catch(e){}}
 function fmtDate(d){return d?d.split("-").reverse().join("/"):"—"}
 function ic(p){return'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+p+'"/></svg>'}
 var IC={gab:"M4 21V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v16M2 21h20M15 12h.01",memb:"M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 7M22 21a7 7 0 0 0-4-6",ap:"M4 5h16v11H9l-5 4zM8 9h8M8 12h5",home:"M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",news:"M6 9a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 21h4",abiel:"M21 12a8 8 0 0 1-11.6 7.1L3 21l1.9-5.4A8 8 0 1 1 21 12z",cart:"M3 6h18v12H3zM7 10h4M7 14h6M16 10h2",pix:"M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11z",painel:"M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM3 12h3M18 12h3M12 3v3M12 18v3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"};
@@ -185,10 +225,13 @@ function aplicar(){if(pend)return;var mudou=false;
  if(on&&["painel","ap","memb","gab"].indexOf(on.dataset.go)<0&&!(f&&/INPUT|TEXTAREA|SELECT/.test(f.tagName)))shell(on.dataset.go)}
 function iniciar(){pronto=true;apIniciar();var sp=$("splash");if(sp){sp.classList.add("out");setTimeout(function(){sp.remove()},600)}
  if(!S.users.length){showSetup();return}var s=getUser(sessGet()||"");if(s){me=s;shell("home")}else showLogin(sessGet()?"Seu acesso não está mais ativo. Procure o administrador ou a liderança da igreja.":"")}
-function falhou(){if(pronto)return;var sp=$("splash");if(sp)sp.remove();$("app").innerHTML='<div class="login"><div class="card"><p>Não foi possível carregar os dados. Verifique a internet, entre na sua conta Claude e abra o app novamente.</p></div></div>'}
+function falhou(){if(pronto)return;var sp=$("splash");if(sp)sp.remove();$("app").innerHTML='<div class="login"><div class="card"><p>Não foi possível carregar os dados. Verifique a internet e abra o app novamente.</p></div></div>'}
 async function carregar(){
  var d=document.createElement("div");d.id="splash";d.innerHTML=logoFull(230);document.body.appendChild(d);
  var t=setTimeout(falhou,12000);
+ try{var st=await IABE.status()}catch(e){clearTimeout(t);falhou();return}
+ if(!st.user){clearTimeout(t);var sp0=$("splash");if(sp0)sp0.remove();if(st.setup)showSetup();else showLogin();return}
+ sessSet(st.user.u);
  try{DB=window.claude&&await claude.use("db");AS=window.claude&&await claude.use("assets")}catch(e){}
  if(window.claude)claude.use("sample").then(function(s){IA=s},function(){});
  if(!DB){clearTimeout(t);falhou();return}
@@ -203,11 +246,10 @@ function showLogin(msg){
  $("lgo").onclick=entrar;$("lp").onkeydown=function(e){if(e.key==="Enter")entrar()};
 }
 async function entrar(){
- var u=getUser($("lu").value);$("le").textContent="";
- if(!u||!$("lp").value){$("le").textContent="Usuário ou senha incorretos. Se você não tem cadastro, procure o administrador ou a liderança da igreja.";return}
- try{var h=await hashPw($("lp").value,u.salt)}catch(e){$("le").textContent="Seu navegador não permite o login seguro. Use https.";return}
- if(h!==u.hash){$("le").textContent="Usuário ou senha incorretos. Se você não tem cadastro, procure o administrador ou a liderança da igreja.";return}
- me=u;sessSet(u.u);shell("home");
+ var lu=$("lu").value,lp=$("lp").value,erro="Usuário ou senha incorretos. Se você não tem cadastro, procure o administrador ou a liderança da igreja.";$("le").textContent="";
+ if(!lu.trim()||!lp){$("le").textContent=erro;return}
+ try{var r=await IABE.login(lu,lp);sessSet(r.user.u);location.reload()}
+ catch(e){$("le").textContent=e.status===401?erro:"Não foi possível entrar agora. Verifique a internet e tente novamente."}
 }
 async function showSetup(){
  var own=false;try{var us=window.claude&&await claude.use("user");own=!!(us&&await us.isOwner())}catch(e){}
@@ -216,7 +258,7 @@ async function showSetup(){
  $("sgo").onclick=async function(){
   var u=$("su").value.trim(),p=$("sp").value;
   if(!u||p.length<6){$("se").textContent="Informe o usuário e uma senha de 6 ou mais caracteres.";return}
-  me=await novoUser(u,p,"admin");S.users.push(me);sessSet(me.u);salvar();shell("painel");
+  try{var r=await IABE.setup(u,p);sessSet(r.user.u);location.reload()}catch(e){toast("Não foi possível criar o administrador. Recarregue a página e tente de novo.")}
  };
 }
 
@@ -272,7 +314,7 @@ document.addEventListener("click",async function(e){if(!me||me.role!=="admin")re
 var UID=null,AP={},apOk=false,DMS={},DL=[],tela="feed",quem="",para="",midia=null,leg="",busca="",compart="",abertos={},apFila=Promise.resolve();
 function meu(){var d=AP[UID]?JSON.parse(JSON.stringify(AP[UID])):{};["posts","coms","reps","salvos","segue","stories"].forEach(function(k){d[k]=d[k]||[]});d.reas=d.reas||{};d.perf=d.perf||{};return d}
 function gravar(uid,d){AP[uid]=d;feed();apFila=apFila.then(function(){return DB.doc("ap/"+uid).set(d)}).catch(function(){toast("Não foi salvo. Peça ao dono do app permissão para participar.")})}
-function mudar(f){if(!UID||!apOk){toast("Aguarde carregar ou entre na sua conta Claude.");return false}var d=meu();f(d);gravar(UID,d);return true}
+function mudar(f){if(!UID||!apOk){toast("Aguarde carregar e tente novamente.");return false}var d=meu();f(d);gravar(UID,d);return true}
 async function apIniciar(){try{var us=await claude.use("user");UID=us&&await us.id()}catch(e){}
  gabIniciar();uidPronto=true;tour();
  function copia(q){var o={};q.docs.forEach(function(x){o[x.id]=JSON.parse(JSON.stringify(x.data()))});return o}
@@ -394,7 +436,7 @@ function gabUI(){var c=$("gpara");if(!c||!me)return;
  n.forEach(function(o){if(!avisados[o.id+me.u]){avisados[o.id+me.u]=1;toast("Você foi convocado para um gabinete");notificar("GABINETE","Você foi convocado por @"+o.de)}})}
 document.addEventListener("change",function(e){if(e.target.dataset&&e.target.dataset.p)sel[e.target.dataset.p]=e.target.checked});
 document.addEventListener("click",async function(e){var b=e.target.closest("[data-gb]");if(!b||!me)return;var a=b.dataset.gb,v=b.dataset.v;
- if(!gbOk||!CHAVE){toast("Entre na sua conta Claude e aguarde carregar.");return}
+ if(!gbOk||!CHAVE){toast("Aguarde carregar e tente novamente.");return}
  if(a==="pre"){recusando=v;gabUI();return}
  try{
  if(a==="pedir"){var para=Object.keys(sel).filter(function(n){return sel[n]&&uidsDe(n).length}),o={de:me.u,para:para,data:$("gd").value,hora:$("gh").value,motivo:$("gm").value.trim(),urg:$("gu").value};
